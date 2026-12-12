@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -25,10 +26,18 @@ ALLOWED_FAULT_TYPES = frozenset(
         "quota_exhaustion",
     }
 )
+PROXY_FAULT_TYPES = frozenset(
+    {
+        "proxy_latency",
+        "proxy_reset",
+        "proxy_bandwidth",
+    }
+)
 
 MAX_LATENCY_MS = 5000.0
 MAX_DURATION_MS = 10000
 MAX_INTENSITY = 100.0
+MAX_BANDWIDTH_KB_PER_SEC = 1024.0
 
 
 class SafetyPolicyError(ValueError):
@@ -78,23 +87,55 @@ def is_safe_local_target(component: ComponentSpec) -> tuple[bool, str]:
 
 def validate_hypothesis_bounds(hypothesis: FaultHypothesis) -> None:
     """Ensure fault hypothesis is typed and strictly bounded (never arbitrary shell)."""
-    if hypothesis.fault_type not in ALLOWED_FAULT_TYPES:
+    supported_fault_types = ALLOWED_FAULT_TYPES | PROXY_FAULT_TYPES
+    if hypothesis.fault_type not in supported_fault_types:
         raise SafetyPolicyError(
             f"Unsupported fault_type '{hypothesis.fault_type}'. "
-            f"Allowed: {', '.join(sorted(ALLOWED_FAULT_TYPES))}."
+            f"Allowed: {', '.join(sorted(supported_fault_types))}."
         )
-    if hypothesis.duration_ms <= 0 or hypothesis.duration_ms > MAX_DURATION_MS:
+    if (
+        isinstance(hypothesis.duration_ms, bool)
+        or not isinstance(hypothesis.duration_ms, int)
+        or hypothesis.duration_ms <= 0
+        or hypothesis.duration_ms > MAX_DURATION_MS
+    ):
         raise SafetyPolicyError(
             f"Fault duration_ms={hypothesis.duration_ms} out of bounds (1..{MAX_DURATION_MS})."
         )
-    if hypothesis.fault_type == "rpc_latency":
-        if hypothesis.intensity <= 0 or hypothesis.intensity > MAX_LATENCY_MS:
-            raise SafetyPolicyError(
-                f"rpc_latency intensity={hypothesis.intensity}ms out of bounds (0..{MAX_LATENCY_MS}ms)."
-            )
-    elif hypothesis.intensity <= 0 or hypothesis.intensity > MAX_INTENSITY:
+    intensity = hypothesis.intensity
+    if isinstance(intensity, bool):
         raise SafetyPolicyError(
-            f"Fault intensity={hypothesis.intensity} out of bounds (0..{MAX_INTENSITY})."
+            f"Fault intensity={intensity} out of bounds; numeric value required."
+        )
+    try:
+        finite_intensity = math.isfinite(intensity)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SafetyPolicyError(
+            f"Fault intensity={intensity} out of bounds; numeric value required."
+        ) from exc
+    if hypothesis.fault_type == "rpc_latency":
+        if not finite_intensity or intensity <= 0 or intensity > MAX_LATENCY_MS:
+            raise SafetyPolicyError(
+                f"rpc_latency intensity={intensity}ms out of bounds (1..{MAX_LATENCY_MS}ms)."
+            )
+    elif hypothesis.fault_type == "proxy_latency":
+        if not finite_intensity or intensity <= 0 or intensity > MAX_LATENCY_MS:
+            raise SafetyPolicyError(
+                f"proxy_latency intensity={intensity}ms out of bounds (1..{MAX_LATENCY_MS}ms)."
+            )
+    elif hypothesis.fault_type == "proxy_reset":
+        if not finite_intensity or intensity <= 0 or intensity > MAX_LATENCY_MS:
+            raise SafetyPolicyError(
+                f"proxy_reset intensity={intensity}ms out of bounds (1..{MAX_LATENCY_MS}ms)."
+            )
+    elif hypothesis.fault_type == "proxy_bandwidth":
+        if not finite_intensity or intensity <= 0 or intensity > MAX_BANDWIDTH_KB_PER_SEC:
+            raise SafetyPolicyError(
+                f"proxy_bandwidth intensity={intensity}KB/s out of bounds (1..{MAX_BANDWIDTH_KB_PER_SEC}KB/s)."
+            )
+    elif not finite_intensity or intensity <= 0 or intensity > MAX_INTENSITY:
+        raise SafetyPolicyError(
+            f"Fault intensity={intensity} out of bounds (1..{MAX_INTENSITY})."
         )
 
 
